@@ -247,9 +247,11 @@ const MASTERS = {
   'Suave':      {low:0, high:2, thr:-10, ratio:1.6, sat:0, drive:0, lim:-2, limR:20},
   'Cálido':     {low:2, high:-1.5, thr:-14, ratio:2.5, sat:.25, drive:1, lim:-1.5, limR:20}
 };
-const SET = Object.assign({lat:null, mon:false, pre:true, inDev:'', inCh:'mix', inGain:0, outDev:''}, JSON.parse(localStorage.getItem('wz.set')||'{}'));
+const SET = Object.assign({lat:null, mon:false, pre:true, inDev:'', inCh:'mix', inGain:0, outDev:'', boost:6}, JSON.parse(localStorage.getItem('wz.set')||'{}'));
 const saveSet = () => localStorage.setItem('wz.set', JSON.stringify(SET));
 
+let outG = null, outL = null;
+const setSession = t => { try{ if (navigator.audioSession) navigator.audioSession.type = t; }catch(e){} };
 let ctx, worker, P, sel = null, selClip = null, clipboard = null, pps = 40, HW = 150, ROW = 64, snapOn = true;
 let playing = false, recording = false, live = null, startPos = 0, pos = 0, raf = 0;
 let mic = null, micSrc = null, micRoute = [], inGain = null, recNode = null, monGain = null, workletOK = false, rec = null, irBuf = null, dirty = false, tid = 0, cid = 0;
@@ -601,7 +603,7 @@ const curPos = () => playing ? startPos + Math.max(0, ctx.currentTime - live.t0)
 function stopGraph(){ if (live){ live.stop(); live = null; } }
 function play(from, o){
   stopGraph(); if (ctx.state !== 'running') ctx.resume();
-  live = buildMix(ctx, ctx.destination, from, Object.assign({beat:true, master:true}, o || {}));
+  live = buildMix(ctx, outG, from, Object.assign({beat:true, master:true}, o || {}));
   startPos = from; playing = true; uiTransport(); tick();
 }
 function pause(){ if (playing) pos = curPos(); stopGraph(); playing = false; uiTransport(); tick(); }
@@ -614,7 +616,8 @@ function applyLiveAll(){ P.tracks.forEach(applyLive); if (!live) return;
 function setMeter(l){ document.querySelectorAll('.meterbar').forEach(m => { m.querySelector('i').style.width = Math.min(100, Math.pow(l, .5)*100) + '%'; m.classList.toggle('clip', l > .98); }); }
 async function ensureMic(force){
   if (mic && !force) return;
-  if (mic){ mic.getTracks().forEach(x => x.stop()); micRoute.forEach(x => { try{ x.disconnect(); }catch(e){} }); mic = null; }
+  releaseMic(true);
+  setSession('play-and-record');
   const a = {echoCancellation:false, noiseSuppression:false, autoGainControl:false, channelCount:{ideal:2}};
   if (SET.inDev) a.deviceId = {exact:SET.inDev};
   try{ mic = await navigator.mediaDevices.getUserMedia({audio:a}); }
@@ -648,8 +651,12 @@ async function toggleRec(){
   uiTransport(); buildTL();
 }
 function stopRec(){ recNode.port.postMessage({on:false}); recording = false; monGain.gain.value = 0; stopGraph(); playing = false; setTimeout(finishRec, 150); uiTransport(); }
+function releaseMic(keepSession){
+  if (mic){ mic.getTracks().forEach(x => x.stop()); micRoute.forEach(x => { try{ x.disconnect(); }catch(e){} }); mic = null; setMeter(0); }
+  if (!keepSession) setSession('playback');
+}
 function finishRec(){
-  const r = rec; rec = null;
+  const r = rec; rec = null; releaseMic();
   if (!r || r.first == null || !r.n){ if (r) pos = r.recPos; buildTL(); return; }
   const sr = ctx.sampleRate, all = new Float32Array(r.n); let o = 0; for (const c of r.chunks){ all.set(c, o); o += c.length; }
   const posFirst = r.from + (r.first/sr - r.t0) - latency();
@@ -1032,6 +1039,7 @@ async function showSettings(){
     <div class="setl"><div>Canal del micro<small>Con interfaz de 2 entradas, elige dónde está el micro</small></div><select id="sCh"><option value="mix">Mezcla de los dos (micro USB o una entrada)</option><option value="L">Entrada 1 (izquierda)</option><option value="R">Entrada 2 (derecha)</option></select></div>
     <div class="setl"><div>Nivel de entrada<small>Canta: la barra debe moverse en verde y amarillo, sin llegar al rojo</small></div><div style="text-align:right"><input type="range" id="sGain" min="-12" max="24" step="1"> <b id="sGainV"></b><div class="meterbar" style="width:160px;margin-top:6px"><i></i></div></div></div>
     <div class="setl"><div>Salida<small>Cascos o monitores</small></div><select id="sOut"><option value="">Predeterminada del sistema</option></select></div>
+    <div class="setl"><div>🔊 Volumen de escucha<small>Si se oye bajo en los cascos, súbelo. Solo cambia lo que oyes, no lo que exportas</small></div><div style="text-align:right"><input type="range" id="sBoost" min="0" max="15" step="1"> <b id="sBoostV"></b></div></div>
     <div class="setl"><div>Oírme por los cascos al grabar<small>Con un poco de retraso; si tu interfaz tiene monitoreo directo, mejor ese</small></div><input id="sMon" type="checkbox"></div>
     <div class="setl"><div>Entrada de 1 compás<small>Arranca un compás antes para entrar a tiempo</small></div><input id="sPre" type="checkbox"></div>
     <div class="setl"><div>Ajuste de latencia<small id="sLatI">Déjalo vacío para que se calcule solo. Súbelo si la voz queda detrás del beat.</small></div><div><input id="sLat" type="number" min="0" max="500" style="width:72px" placeholder="auto"> ms</div></div>
@@ -1046,11 +1054,13 @@ async function showSettings(){
     ds.forEach(d => { if (!d.deviceId || d.deviceId === 'default' || d.deviceId === 'communications') return; const o = el('option', null, esc(d.label || (d.kind === 'audioinput' ? 'Micro' : 'Salida'))); o.value = d.deviceId;
       if (d.kind === 'audioinput') sIn.append(o); else if (d.kind === 'audiooutput') sOut.append(o); });
     sIn.value = SET.inDev; sOut.value = SET.outDev; if (mic) m.querySelector('#sLatI').textContent = `Calculada: ${Math.round(autoLat()*1000)} ms (ya se compensa). Ajusta solo si la voz te queda adelantada o atrasada.`; };
-  const perm = async () => { try{ await ensureMic(); await fill(); } catch(e){ toast('No se pudo abrir el micro: ' + (e.message || e.name), 5000); } };
+  const perm = async () => { try{ await ensureMic(true); await fill(); } catch(e){ toast('No se pudo abrir el micro: ' + (e.message || e.name), 5000); } };
   m.querySelector('#sPerm').onclick = perm; if (mic) fill();
   sIn.onchange = async () => { SET.inDev = sIn.value; saveSet(); await perm(); };
   sCh.onchange = async () => { SET.inCh = sCh.value; saveSet(); await perm(); };
   sGain.oninput = () => { SET.inGain = +sGain.value; sGainV.textContent = (SET.inGain > 0 ? '+' : '') + SET.inGain + ' dB'; if (inGain) inGain.gain.value = dbg(SET.inGain); saveSet(); };
+  const sB = m.querySelector('#sBoost'), sBV = m.querySelector('#sBoostV'), bTxt = () => sBV.textContent = '+' + SET.boost + ' dB';
+  sB.value = SET.boost; bTxt(); sB.oninput = () => { SET.boost = +sB.value; bTxt(); outG.gain.setTargetAtTime(dbg(SET.boost), ctx.currentTime, .03); saveSet(); };
   sOut.onchange = async () => { SET.outDev = sOut.value; saveSet(); try{ await ctx.setSinkId(SET.outDev || ''); toast('🔈 Salida cambiada'); } catch(e){ toast('No se pudo usar esa salida'); } };
   m.querySelector('#sCal').onclick = calibrate;
   lat.onchange = () => { SET.lat = lat.value === '' ? null : clamp(+lat.value, 0, 500); saveSet(); };
@@ -1097,7 +1107,7 @@ function calibrate(){
 /* ---------- modal ---------- */
 function openModal(html){ const md = $('#modal'); md.innerHTML = ''; const box = el('div', 'mbox', html); const c = el('button', 'mclose', 'Cerrar'); c.onclick = closeModal; box.append(c); md.append(box); md.hidden = false;
   md.onclick = e => { if (e.target === md) closeModal(); }; return box; }
-function closeModal(){ $('#modal').hidden = true; }
+function closeModal(){ $('#modal').hidden = true; if (!recording) releaseMic(); }
 
 /* =========================================================
    ARRANQUE
@@ -1108,6 +1118,9 @@ $('#enter').onclick = async () => {
   if (ctx.setSinkId && SET.outDev){ try{ await ctx.setSinkId(SET.outDev); }catch(e){} }
   worker = new Worker(URL.createObjectURL(new Blob(['(' + WORKER.toString() + ')()'], {type:'text/javascript'})));
   worker.onmessage = e => { const r = wpend[e.data.id]; delete wpend[e.data.id]; r && r(e.data); };
+  setSession('playback');
+  outG = ctx.createGain(); outG.gain.value = dbg(SET.boost); outL = ctx.createDynamicsCompressor();
+  outL.threshold.value = -1; outL.ratio.value = 20; outL.knee.value = 0; outL.attack.value = .002; outL.release.value = .1; outG.connect(outL); outL.connect(ctx.destination);
   newProject(); $('#splash').hidden = true; $('#app').hidden = false;
   layout(); document.documentElement.style.setProperty('--hw', HW + 'px'); renderTop(); fitZoom(); buildTL(); buildRack();
 };
