@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#08080a">
 <title>WZ STUDIO</title>
 <style>
-:root{--bg:#08080a;--p1:#111115;--p2:#17171c;--p3:#1e1e25;--line:#272730;--txt:#f3f3f5;--mut:#8a8a96;--red:#ff2a3d;--glow:0 0 22px rgba(255,42,61,.45);--hw:150px}
+:root{--bg:#08080a;--p1:#111115;--p2:#17171c;--p3:#1e1e25;--line:#272730;--txt:#f3f3f5;--mut:#8a8a96;--red:#ff2a3d;--glow:0 0 22px rgba(255,42,61,.45);--hw:170px}
 *{box-sizing:border-box;margin:0;padding:0}
 [hidden]{display:none!important}
 html,body{background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,Helvetica,Arial,sans-serif;height:100%;overflow:hidden;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;font-size:14px}
@@ -87,6 +87,8 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .hb button{width:24px;height:24px;padding:0;border-radius:6px;font-size:11px;font-weight:800}
 .hb button.on.m{background:#ffb020;color:#000;border-color:#ffb020}
 .hb button.on.s{background:#3db4ff;color:#000;border-color:#3db4ff}
+.hb button.r{color:var(--red);font-size:13px}
+.hb button.on.r{background:var(--red);color:#fff;border-color:var(--red);box-shadow:var(--glow)}
 .hd .ld{padding:5px 8px;font-size:12px}
 .ruler{position:sticky;top:0;z-index:3;background:var(--p1)}
 .ruler .hd{z-index:4;color:var(--mut);font-size:10px;letter-spacing:.15em;font-weight:700;padding-left:12px}
@@ -150,14 +152,22 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 
 @media (max-width:760px){
- :root{--hw:108px}
+ :root{--hw:136px}
  .top{padding:8px 10px;gap:6px}
  #pname{width:130px;font-size:14px}
  .tbtns button{padding:7px 9px;font-size:12px}
  .transport{gap:8px;padding:8px 10px;flex-wrap:wrap}
  .meterbar{width:60px}
  .edbar{padding:6px 10px}
- .hb button{width:22px;height:22px}
+ .hb button{width:26px;height:24px}
+ .row .hd{display:grid;grid-template-columns:4px minmax(0,1fr) auto;grid-template-rows:auto auto;column-gap:7px;row-gap:4px;align-content:center}
+ .row .hd .cbar{grid-row:1/3}
+ .row .hd .hn{grid-column:2/4}
+ .row .hd .hb{grid-column:2/4}
+ .row .hd .ld{grid-column:3;grid-row:1/3}
+ .ruler .hd{display:flex}
+ .row .hd .hn small{display:none}
+ .row .hd .hn small.busy{display:block}
  #rack{max-height:50%}
 }
 </style>
@@ -250,7 +260,7 @@ const MASTERS = {
 const SET = Object.assign({lat:null, mon:false, pre:true, inDev:'', inCh:'mix', inGain:0, outDev:'', boost:6}, JSON.parse(localStorage.getItem('wz.set')||'{}'));
 const saveSet = () => localStorage.setItem('wz.set', JSON.stringify(SET));
 
-let outG = null, outL = null;
+let outG = null, outL = null, armed = null, mon = null;
 const setSession = t => { try{ if (navigator.audioSession) navigator.audioSession.type = t; }catch(e){} };
 let ctx, worker, P, sel = null, selClip = null, clipboard = null, pps = 40, HW = 150, ROW = 64, snapOn = true;
 let playing = false, recording = false, live = null, startPos = 0, pos = 0, raf = 0;
@@ -287,6 +297,7 @@ function mkTrack(name, preset, extra){
   applyPreset(t, preset); Object.assign(t, extra || {}); return t;
 }
 function newProject(){
+  if (armed) setArm(null);
   P = {id:null, name:'Maqueta nueva', bpm:140, key:9, mode:'menor', beat:null, beatBlob:null, beatName:'', beatVol:.8,
     bus:{vol:1, comp:.4, air:.3}, master:{vol:.9, preset:'Streaming'}, tracks:[]};
   P.tracks.push(mkTrack('Principal', 'Trap melódico'));
@@ -608,7 +619,7 @@ function play(from, o){
 }
 function pause(){ if (playing) pos = curPos(); stopGraph(); playing = false; uiTransport(); tick(); }
 function restart(){ if (playing && !recording) play(curPos()); }
-function applyLive(t){ if (live && live.nodes[t.id]) applyTrack(t, live.nodes[t.id], ctx, false, false); }
+function applyLive(t){ if (live && live.nodes[t.id]) applyTrack(t, live.nodes[t.id], ctx, false, false); if (mon && mon.t === t) applyTrack(t, mon.n, ctx, false, true); }
 function applyLiveAll(){ P.tracks.forEach(applyLive); if (!live) return;
   if (live.M) applyMaster(live.M, ctx, false); if (live.bus) applyBus(live.bus, ctx, false); if (live.bg) live.bg.gain.setTargetAtTime(P.beatVol, ctx.currentTime, .02); }
 
@@ -639,15 +650,34 @@ async function ensureMic(force){
 }
 function autoLat(){ let inL = .01; try{ const s = mic.getAudioTracks()[0].getSettings(); if (s.latency) inL = s.latency; }catch(e){} return (ctx.baseLatency || 0) + (ctx.outputLatency || 0) + inL; }
 const latency = () => SET.lat != null ? SET.lat/1000 : autoLat();
+async function setArm(t){
+  if (recording) return;
+  if (armed === t) t = null;
+  armed = t; stopMonitor();
+  if (t){ sel = t;
+    try{ await ensureMic(); } catch(e){ armed = null; toast('No se pudo abrir el micro: ' + (e.message || e.name), 5000); refreshHeaders(); return; }
+    if (armed !== t) return; startMonitor(); toast('● REC en «' + t.name + '»: te escuchas por los cascos'); }
+  else releaseMic();
+  refreshHeaders(); buildRack();
+}
+function startMonitor(){
+  stopMonitor(); if (!armed || !inGain) return;
+  const mix = ctx.createGain(); mix.connect(outG);
+  const bus = busChain(ctx, mix); applyBus(bus, ctx, true);
+  const rev = ctx.createConvolver(); rev.buffer = getIR(ctx); rev.connect(mix);
+  const n = trackChain(ctx, bus.in, mix, rev); applyTrack(armed, n, ctx, true, true); n.oscs.forEach(o => o.start());
+  inGain.connect(n.input); mon = {t:armed, n, bus, mix};
+}
+function stopMonitor(){ if (!mon) return; try{ inGain.disconnect(mon.n.input); }catch(e){} mon.n.oscs.forEach(o => { try{ o.stop(); }catch(e){} }); try{ mon.mix.disconnect(); }catch(e){} mon = null; }
 async function toggleRec(){
   if (recording){ stopRec(); return; }
-  if (!sel){ toast('Elige una pista primero'); return; }
-  try{ await ensureMic(); } catch(e){ toast('No se pudo abrir el micro: ' + (e.message || e.name), 5000); return; }
+  if (!armed){ toast('Activa ● REC en la pista donde quieres grabar'); return; }
+  try{ await ensureMic(); if (!mon) startMonitor(); } catch(e){ toast('No se pudo abrir el micro: ' + (e.message || e.name), 5000); return; }
   const rp = playing ? curPos() : pos; if (playing) stopGraph();
   const from = Math.max(0, rp - (SET.pre ? 4*60/P.bpm : 0));
-  rec = {tr:sel, recPos:rp, chunks:[], first:null, n:0, from};
-  play(from, {exclude: sel.id}); rec.t0 = live.t0;
-  recNode.port.postMessage({on:true}); recording = true; monGain.gain.value = SET.mon ? 1 : 0;
+  rec = {tr:armed, recPos:rp, chunks:[], first:null, n:0, from};
+  play(from, {exclude: armed.id}); rec.t0 = live.t0;
+  recNode.port.postMessage({on:true}); recording = true;
   uiTransport(); buildTL();
 }
 function stopRec(){ recNode.port.postMessage({on:false}); recording = false; monGain.gain.value = 0; stopGraph(); playing = false; setTimeout(finishRec, 150); uiTransport(); }
@@ -656,7 +686,7 @@ function releaseMic(keepSession){
   if (!keepSession) setSession('playback');
 }
 function finishRec(){
-  const r = rec; rec = null; releaseMic();
+  const r = rec; rec = null;
   if (!r || r.first == null || !r.n){ if (r) pos = r.recPos; buildTL(); return; }
   const sr = ctx.sampleRate, all = new Float32Array(r.n); let o = 0; for (const c of r.chunks){ all.set(c, o); o += c.length; }
   const posFirst = r.from + (r.first/sr - r.t0) - latency();
@@ -690,7 +720,7 @@ function tick(){
   };
   f();
 }
-function layout(){ const small = innerWidth < 760; HW = small ? 108 : 150; ROW = small ? 56 : 64; }
+function layout(){ const small = innerWidth < 760; HW = small ? 136 : 170; ROW = small ? 56 : 64; }
 function fitZoom(){ const w = $('#tl').clientWidth - HW - 20; pps = clamp(w / Math.max(30, projEnd() + 4), 8, 400); }
 function zoomBy(k){ const tl = $('#tl'), p = curPos(); pps = clamp(pps*k, 8, 400); buildTL(); tl.scrollLeft = HW + p*pps - tl.clientWidth/2; }
 
@@ -802,10 +832,11 @@ function beatHeader(){
 function trackHeader(t){
   const h = el('div', 'hd' + (t === sel ? ' sel' : '')); h.style.setProperty('--c', t.color); h.dataset.tid = t.id;
   const tot = t.clips.reduce((s, c) => s + c.len, 0);
-  h.innerHTML = `<i class="cbar"></i><div class="hn"><b>${esc(t.name)}</b><small class="${t.busy ? 'busy' : ''}">${t.busy ? 'afinando…' : (t.clips.length ? fmtT(tot) : 'vacía') + (t === sel ? ' · ● armada' : '')}</small></div>
-    <div class="hb"><button class="m ${t.mute ? 'on' : ''}" title="Silenciar">M</button><button class="s ${t.solo ? 'on' : ''}" title="Solo">S</button></div>`;
+  h.innerHTML = `<i class="cbar"></i><div class="hn"><b>${esc(t.name)}</b><small class="${t.busy ? 'busy' : ''}">${t.busy ? 'afinando…' : (t.clips.length ? fmtT(tot) : 'vacía') + (t === armed ? ' · ● REC' : '')}</small></div>
+    <div class="hb"><button class="r ${t === armed ? 'on' : ''}" title="Grabar en esta pista (te escuchas)">●</button><button class="m ${t.mute ? 'on' : ''}" title="Silenciar">M</button><button class="s ${t.solo ? 'on' : ''}" title="Solo">S</button></div>`;
   h.onclick = () => selectTrack(t);
   h.querySelector('.hn b').ondblclick = e => { e.stopPropagation(); renameTrack(t); };
+  h.querySelector('.r').onclick = e => { e.stopPropagation(); setArm(t); };
   h.querySelector('.m').onclick = e => { e.stopPropagation(); t.mute = !t.mute; applyLiveAll(); refreshHeaders(); markDirty(); };
   h.querySelector('.s').onclick = e => { e.stopPropagation(); t.solo = !t.solo; applyLiveAll(); refreshHeaders(); markDirty(); };
   return h;
@@ -852,7 +883,7 @@ function buildRack(){
   head.append(ps, el('span', 'sp'));
   const bC = el('button', null, 'Vaciar pista'); bC.disabled = !t.clips.length; bC.onclick = () => { if (!confirm(`¿Quitar todas las tomas de «${t.name}»? (se puede deshacer con ↶)`)) return; pushUndo(); t.clips = []; selClip = null; afterEdit(); };
   const bR = el('button', null, '✎'); bR.title = 'Renombrar'; bR.onclick = () => renameTrack(t);
-  const bD = el('button', null, '🗑'); bD.title = 'Eliminar pista'; bD.onclick = () => { if (!confirm(`¿Eliminar la pista «${t.name}» entera? No se puede deshacer.`)) return; P.tracks = P.tracks.filter(x => x !== t); sel = P.tracks[0] || null; selClip = null; restart(); buildTL(); buildRack(); markDirty(); };
+  const bD = el('button', null, '🗑'); bD.title = 'Eliminar pista'; bD.onclick = () => { if (!confirm(`¿Eliminar la pista «${t.name}» entera? No se puede deshacer.`)) return; if (armed === t) setArm(null); P.tracks = P.tracks.filter(x => x !== t); sel = P.tracks[0] || null; selClip = null; restart(); buildTL(); buildRack(); markDirty(); };
   head.append(bC, bR, bD); r.append(head);
   const cards = el('div', 'cards');
   const pct = v => Math.round(v*100) + '%', dB = v => (v > 0 ? '+' : '') + (Math.round(v*10)/10) + ' dB', vdb = v => v <= .001 ? '-∞' : dB(20*Math.log10(v));
@@ -943,6 +974,7 @@ async function save(){
 async function openProject(id){
   const rec = await dbDo(['p'], 'readonly', tx => tx.objectStore('p').get(id)); if (!rec) return;
   if (playing) pause();
+  if (armed) setArm(null);
   P = {id:rec.id, name:rec.name, bpm:rec.bpm, key:rec.key, mode:rec.mode, beat:null, beatBlob:rec.beatBlob, beatName:rec.beatName, beatVol:rec.beatVol,
     bus:rec.bus || {vol:1, comp:.4, air:.3}, master:Object.assign({vol:.9, preset:'Streaming'}, rec.master), tracks:[]};
   if (rec.beatBlob){ try{ P.beat = await ctx.decodeAudioData(await rec.beatBlob.arrayBuffer()); } catch(e){ toast('No se pudo cargar el beat guardado'); } }
@@ -1040,14 +1072,13 @@ async function showSettings(){
     <div class="setl"><div>Nivel de entrada<small>Canta: la barra debe moverse en verde y amarillo, sin llegar al rojo</small></div><div style="text-align:right"><input type="range" id="sGain" min="-12" max="24" step="1"> <b id="sGainV"></b><div class="meterbar" style="width:160px;margin-top:6px"><i></i></div></div></div>
     <div class="setl"><div>Salida<small>Cascos o monitores</small></div><select id="sOut"><option value="">Predeterminada del sistema</option></select></div>
     <div class="setl"><div>🔊 Volumen de escucha<small>Si se oye bajo en los cascos, súbelo. Solo cambia lo que oyes, no lo que exportas</small></div><div style="text-align:right"><input type="range" id="sBoost" min="0" max="15" step="1"> <b id="sBoostV"></b></div></div>
-    <div class="setl"><div>Oírme por los cascos al grabar<small>Con un poco de retraso; si tu interfaz tiene monitoreo directo, mejor ese</small></div><input id="sMon" type="checkbox"></div>
     <div class="setl"><div>Entrada de 1 compás<small>Arranca un compás antes para entrar a tiempo</small></div><input id="sPre" type="checkbox"></div>
     <div class="setl"><div>Ajuste de latencia<small id="sLatI">Déjalo vacío para que se calcule solo. Súbelo si la voz queda detrás del beat.</small></div><div><input id="sLat" type="number" min="0" max="500" style="width:72px" placeholder="auto"> ms</div></div>
     <div class="setl"><div>🎧 Calibrar cascos<small>Imprescindible con cascos Bluetooth: mide su retraso y corrige tus tomas solas</small></div><button id="sCal" class="red">Calibrar</button></div>
     <p style="margin-top:12px">En el iPhone: Safari › Compartir › «Añadir a pantalla de inicio» para usarla como una app y que no se borren tus maquetas.</p>`);
   const sIn = m.querySelector('#sIn'), sOut = m.querySelector('#sOut'), sCh = m.querySelector('#sCh'), sGain = m.querySelector('#sGain'), sGainV = m.querySelector('#sGainV');
-  const lat = m.querySelector('#sLat'), mon = m.querySelector('#sMon'), pre = m.querySelector('#sPre');
-  sCh.value = SET.inCh; sGain.value = SET.inGain; sGainV.textContent = (SET.inGain > 0 ? '+' : '') + SET.inGain + ' dB'; lat.value = SET.lat ?? ''; mon.checked = SET.mon; pre.checked = SET.pre;
+  const lat = m.querySelector('#sLat'), pre = m.querySelector('#sPre');
+  sCh.value = SET.inCh; sGain.value = SET.inGain; sGainV.textContent = (SET.inGain > 0 ? '+' : '') + SET.inGain + ' dB'; lat.value = SET.lat ?? ''; pre.checked = SET.pre;
   if (!ctx.setSinkId){ sOut.disabled = true; sOut.title = 'Este navegador no deja elegir la salida: usa la del sistema'; }
   const fill = async () => { const ds = await navigator.mediaDevices.enumerateDevices();
     sIn.length = 1; sOut.length = 1;
@@ -1064,7 +1095,6 @@ async function showSettings(){
   sOut.onchange = async () => { SET.outDev = sOut.value; saveSet(); try{ await ctx.setSinkId(SET.outDev || ''); toast('🔈 Salida cambiada'); } catch(e){ toast('No se pudo usar esa salida'); } };
   m.querySelector('#sCal').onclick = calibrate;
   lat.onchange = () => { SET.lat = lat.value === '' ? null : clamp(+lat.value, 0, 500); saveSet(); };
-  mon.onchange = () => { SET.mon = mon.checked; saveSet(); };
   pre.onchange = () => { SET.pre = pre.checked; saveSet(); renderTop(); };
 }
 
@@ -1107,7 +1137,7 @@ function calibrate(){
 /* ---------- modal ---------- */
 function openModal(html){ const md = $('#modal'); md.innerHTML = ''; const box = el('div', 'mbox', html); const c = el('button', 'mclose', 'Cerrar'); c.onclick = closeModal; box.append(c); md.append(box); md.hidden = false;
   md.onclick = e => { if (e.target === md) closeModal(); }; return box; }
-function closeModal(){ $('#modal').hidden = true; if (!recording) releaseMic(); }
+function closeModal(){ $('#modal').hidden = true; if (!recording && !armed) releaseMic(); }
 
 /* =========================================================
    ARRANQUE
